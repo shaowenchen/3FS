@@ -7,18 +7,18 @@ on:
         description: "Runner label; 3FS compilation is resource intensive"
         type: choice
         required: true
-        default: self-hosted
+        default: ubuntu-22.04
         options:
-          - self-hosted
           - ubuntu-22.04
+          - self-hosted
       push:
         description: "Push the resulting image to GHCR"
         type: boolean
         default: true
       build_jobs:
-        description: "Parallel CMake/Cargo build jobs"
+        description: "Parallel build jobs; 0 = auto (min(nproc, 8))"
         type: string
-        default: "8"
+        default: "0"
       shuffle_method:
         description: "3FS std::shuffle compatibility mode"
         type: choice
@@ -28,6 +28,8 @@ on:
           - g++10
           - stdshuffle
   push:
+    branches:
+      - feat-table-fuse
     tags:
       - "v*"
 
@@ -42,7 +44,7 @@ env:
 
 jobs:
   build-image:
-    runs-on: ${{ github.event.inputs.runner || 'self-hosted' }}
+    runs-on: ${{ github.event.inputs.runner || 'ubuntu-22.04' }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -50,6 +52,17 @@ jobs:
           submodules: recursive
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Free disk space (GitHub-hosted runner only)
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -euo pipefail
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost \
+            /usr/local/share/chromium /usr/local/share/powershell /usr/share/swift \
+            "$AGENT_TOOLSDIRECTORY"
+          docker system prune -af --volumes || true
+          df -h
 
       - name: Build the 3FS build-environment image
         run: |
@@ -74,10 +87,17 @@ jobs:
           set -euo pipefail
           IMAGE="$(echo "${REGISTRY}/${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')"
           REF_TAG="${GITHUB_REF_NAME//\//-}"
+          JOBS="${{ github.event.inputs.build_jobs || '0' }}"
+          if [ "$JOBS" = "0" ]; then
+            JOBS="$(nproc)"
+            if [ "$JOBS" -gt 8 ]; then
+              JOBS=8
+            fi
+          fi
           docker build \
             -f dockerfile/3fs.dockerfile \
             --build-arg BASE_IMAGE=3fs-dev:ci \
-            --build-arg BUILD_JOBS=${{ github.event.inputs.build_jobs || '8' }} \
+            --build-arg BUILD_JOBS="${JOBS}" \
             --build-arg SHUFFLE_METHOD=${{ github.event.inputs.shuffle_method || 'g++11' }} \
             --pull=false \
             -t "${IMAGE}:${REF_TAG}" \
