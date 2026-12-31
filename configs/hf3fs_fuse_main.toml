@@ -22,6 +22,7 @@ max_threads = 256
 max_uid = '1M'
 memset_before_read = false
 negative_timeout = 5.0
+new_file_chain_table_id = 0
 notify_inval_threads = 32
 rdma_buf_pool_size = 1024
 readonly = false

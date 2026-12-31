@@ -421,6 +421,42 @@ std::shared_ptr<RcInode> inodeOf(struct fuse_file_info &fi, InodeId ino) {
   return inodeOf(ino);
 }
 
+Result<std::optional<meta::Layout>> newFileLayout(fuse_req_t req,
+                                                  const UserInfo &userInfo,
+                                                  InodeId parentId) {
+  auto tableId = d.config->new_file_chain_table_id();
+  if (tableId == 0) {
+    return std::optional<meta::Layout>{};
+  }
+
+  meta::Layout parentLayout;
+  if (auto parent = inodeOf(parentId); parent && parent->inode.isDirectory()) {
+    parentLayout = parent->inode.asDirectory().layout;
+  }
+  if (parentLayout.chunkSize.u32() == 0 || parentLayout.stripeSize == 0) {
+    auto parentStat = withRequestInfo(req, d.metaClient->stat(userInfo, parentId, std::nullopt, false));
+    if (parentStat.hasError()) {
+      return makeError(std::move(parentStat.error()));
+    }
+    if (!parentStat->isDirectory()) {
+      return makeError(MetaCode::kNotDirectory, fmt::format("parent inode {} is not a directory", parentId));
+    }
+    parentLayout = parentStat->asDirectory().layout;
+  }
+
+  if (parentLayout.tableId == flat::ChainTableId(tableId)) {
+    // Already on the requested table; keep the parent's chain selection.
+    return std::optional<meta::Layout>{};
+  }
+
+  auto layout = std::move(parentLayout);
+  layout.tableId = flat::ChainTableId(tableId);
+  layout.tableVersion = flat::ChainTableVersion(0);
+  layout.chains = meta::Layout::Empty{};
+  XLOGF(DBG, "Using chain table {} for new file under inode {}", tableId, parentId);
+  return std::optional<meta::Layout>(std::move(layout));
+}
+
 CoTryTask<ssize_t> flushBuf(const flat::UserInfo &user,
                             const std::shared_ptr<RcInode> &pi,
                             const off_t off,
@@ -992,9 +1028,22 @@ void hf3fs_mknod(fuse_req_t req, fuse_ino_t fparent, const char *name, mode_t mo
     return;
   }
 
+  auto layoutResult = newFileLayout(req, userInfo, parent);
+  if (layoutResult.hasError()) {
+    handle_error(req, layoutResult);
+    return;
+  }
+  auto layout = std::move(*layoutResult);
+
   auto res = withRequestInfo(
       req,
-      d.metaClient->create(userInfo, parent, name, std::nullopt, meta::Permission(mode & ALLPERMS), O_RDONLY));
+      d.metaClient->create(userInfo,
+                           parent,
+                           name,
+                           std::nullopt,
+                           meta::Permission(mode & ALLPERMS),
+                           O_RDONLY,
+                           std::move(layout)));
   if (res.hasError()) {
     handle_error(req, res);
   } else {
@@ -1879,10 +1928,23 @@ void hf3fs_create(fuse_req_t req, fuse_ino_t fparent, const char *name, mode_t m
     return;
   }
 
+  auto layoutResult = newFileLayout(req, userInfo, parent);
+  if (layoutResult.hasError()) {
+    handle_error(req, layoutResult);
+    return;
+  }
+  auto layout = std::move(*layoutResult);
+
   auto session = meta::client::SessionId::random();
   auto res = withRequestInfo(
       req,
-      d.metaClient->create(userInfo, parent, name, session, meta::Permission(mode & ALLPERMS), fi->flags));
+      d.metaClient->create(userInfo,
+                           parent,
+                           name,
+                           session,
+                           meta::Permission(mode & ALLPERMS),
+                           fi->flags,
+                           std::move(layout)));
   if (res.hasError()) {
     handle_error(req, res);
   } else {

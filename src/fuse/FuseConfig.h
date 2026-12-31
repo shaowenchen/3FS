@@ -52,6 +52,8 @@ struct FuseConfig : public ConfigBase<FuseConfig> {
   CONFIG_ITEM(max_uid, 1_M);
 
   CONFIG_HOT_UPDATED_ITEM(chunk_size_limit, 0_KB);
+  // Chain table for newly created files, 0 uses the parent directory layout.
+  CONFIG_HOT_UPDATED_ITEM(new_file_chain_table_id, 0u);
 
   CONFIG_SECT(io_jobq_sizes, {
     CONFIG_ITEM(hi, 32);
