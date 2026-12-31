@@ -1,0 +1,98 @@
+name: Build 3FS binary image
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label; 3FS compilation is resource intensive"
+        type: choice
+        required: true
+        default: self-hosted
+        options:
+          - self-hosted
+          - ubuntu-22.04
+      push:
+        description: "Push the resulting image to GHCR"
+        type: boolean
+        default: true
+      build_jobs:
+        description: "Parallel CMake/Cargo build jobs"
+        type: string
+        default: "8"
+      shuffle_method:
+        description: "3FS std::shuffle compatibility mode"
+        type: choice
+        default: g++11
+        options:
+          - g++11
+          - g++10
+          - stdshuffle
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository_owner }}/3fs
+  FDB_VERSION: 7.1.61
+
+jobs:
+  build-image:
+    runs-on: ${{ github.event.inputs.runner || 'self-hosted' }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build the 3FS build-environment image
+        run: |
+          set -euo pipefail
+          docker build \
+            -f dockerfile/dev.dockerfile \
+            --build-arg FDB_VERSION=${{ env.FDB_VERSION }} \
+            -t 3fs-dev:ci \
+            .
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' || inputs.push
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build the 3FS binary image
+        id: build
+        run: |
+          set -euo pipefail
+          IMAGE="$(echo "${REGISTRY}/${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')"
+          REF_TAG="${GITHUB_REF_NAME//\//-}"
+          docker build \
+            -f dockerfile/3fs.dockerfile \
+            --build-arg BASE_IMAGE=3fs-dev:ci \
+            --build-arg BUILD_JOBS=${{ github.event.inputs.build_jobs || '8' }} \
+            --build-arg SHUFFLE_METHOD=${{ github.event.inputs.shuffle_method || 'g++11' }} \
+            --pull=false \
+            -t "${IMAGE}:${REF_TAG}" \
+            -t "${IMAGE}:sha-${GITHUB_SHA::7}" \
+            .
+          {
+            echo "image=${IMAGE}"
+            echo "tag=${REF_TAG}"
+            echo "sha=sha-${GITHUB_SHA::7}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Push the image to GHCR
+        if: github.event_name == 'push' || inputs.push
+        run: |
+          set -euo pipefail
+          IMAGE="${{ steps.build.outputs.image }}"
+          docker push "${IMAGE}:${{ steps.build.outputs.tag }}"
+          docker push "${IMAGE}:${{ steps.build.outputs.sha }}"
